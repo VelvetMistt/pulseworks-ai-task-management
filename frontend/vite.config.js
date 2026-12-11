@@ -8,10 +8,6 @@ export default defineConfig(({ mode }) => {
   const backendUrl = env.VITE_DEV_BACKEND_URL || "http://localhost:3000";
 
   return {
-    devtools: {
-      // Remove this `apply` property to enable devtools for build as well
-      apply: 'serve',
-    },
     plugins: [react(),tailwindcss(),],
     server: {
       proxy: {

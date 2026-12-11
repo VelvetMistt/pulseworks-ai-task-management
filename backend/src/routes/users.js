@@ -1,97 +1,141 @@
 import { Router } from "express";
+import mongoose from "mongoose";
+import Contact from "../models/Contact.js";
 
 const router = Router();
 
-let users = [
-  {
-    id: 1,
-    username: "Eliyas J",
-    email: "eli@gmail.com",
-    phonenumber: "6355554448",
-  },
-  {
-    id: 2,
-    username: "Afzal",
-    email: "afzii@gmail.com",
-    phonenumber: "6525555890",
-  },
-];
-
-let nextId = 3;
-
-router.get("/", (req, res) => {
-  res.json(users);
+const toUserResponse = ({ _id, username, email, phonenumber }) => ({
+  id: String(_id),
+  username,
+  email,
+  phonenumber,
 });
 
-router.get("/:id", (req, res) => {
-  const user = users.find((item) => item.id === Number(req.params.id));
+const getUsersForAccount = (userId) =>
+  Contact.find({ userId }).sort({ createdAt: 1 }).lean();
 
-  if (!user) {
+const getContactInput = (body) => {
+  const username = typeof body?.username === "string" ? body.username.trim() : "";
+  const email = typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
+  const phonenumber =
+    typeof body?.phonenumber === "string" ? body.phonenumber.trim() : "";
+
+  if (!username || !email || !phonenumber || !email.includes("@")) {
+    return null;
+  }
+
+  return { username, email, phonenumber };
+};
+
+router.get("/", async (req, res) => {
+  try {
+    const users = await getUsersForAccount(req.user.userId);
+    return res.json(users.map(toUserResponse));
+  } catch {
+    return res.status(500).json({ message: "Unable to load users." });
+  }
+});
+
+router.get("/:id", async (req, res) => {
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
     return res.status(404).json({ message: "User not found" });
   }
 
-  return res.json(user);
+  try {
+    const user = await Contact.findOne({
+      _id: req.params.id,
+      userId: req.user.userId,
+    }).lean();
+
+    if (!user) {
+      return res.status(404).json({ message: "User not found" });
+    }
+
+    return res.json(toUserResponse(user));
+  } catch {
+    return res.status(500).json({ message: "Unable to load user." });
+  }
 });
 
-router.post("/", (req, res) => {
-  const { username, email, phonenumber } = req.body;
-
-  if (!username || !email || !phonenumber) {
+router.post("/", async (req, res) => {
+  const userInput = getContactInput(req.body);
+  if (!userInput) {
     return res.status(400).json({
-      message: "Username, email, and phone number are required",
+      message: "Username, valid email, and phone number are required",
     });
   }
 
-  users = [
-    ...users,
-    {
-      id: nextId++,
-      username,
-      email,
-      phonenumber,
-    },
-  ];
-
-  return res.status(201).json(users);
+  try {
+    await Contact.create({ ...userInput, userId: req.user.userId });
+    const users = await getUsersForAccount(req.user.userId);
+    return res.status(201).json(users.map(toUserResponse));
+  } catch {
+    return res.status(500).json({ message: "Unable to create user." });
+  }
 });
 
-router.delete("/:id", (req, res) => {
-  const id = Number(req.params.id);
-  const user = users.find((item) => item.id === id);
-
-  if (!user) {
+router.put("/:id", async (req, res) => {
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
     return res.status(404).json({ message: "User not found" });
   }
 
-  users = users.filter((item) => item.id !== id);
+  const updates = {};
+  for (const field of ["username", "email", "phonenumber"]) {
+    if (req.body?.[field] === undefined) continue;
+    if (typeof req.body[field] !== "string" || !req.body[field].trim()) {
+      return res.status(400).json({ message: "User fields cannot be empty." });
+    }
+    updates[field] =
+      field === "email" ? req.body[field].trim().toLowerCase() : req.body[field].trim();
+  }
 
-  return res.json({
-    message: "User deleted successfully",
-    users,
-  });
+  if (Object.keys(updates).length === 0 || (updates.email && !updates.email.includes("@"))) {
+    return res.status(400).json({ message: "Provide valid user fields to update." });
+  }
+
+  try {
+    const user = await Contact.findOneAndUpdate(
+      { _id: req.params.id, userId: req.user.userId },
+      { $set: updates },
+      { new: true, runValidators: true }
+    ).lean();
+
+    if (!user) {
+      return res.status(404).json({ message: "User not found" });
+    }
+
+    return res.json({
+      message: "User updated successfully",
+      Updateduser: toUserResponse(user),
+    });
+  } catch {
+    return res.status(500).json({ message: "Unable to update user." });
+  }
 });
 
-router.put("/:id", (req, res) => {
-  const id = Number(req.params.id);
-  const existingUser = users.find((item) => item.id === id);
-
-  if (!existingUser) {
+router.delete("/:id", async (req, res) => {
+  if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
     return res.status(404).json({ message: "User not found" });
   }
 
-  const updatedUser = {
-    ...existingUser,
-    username: req.body.username || existingUser.username,
-    email: req.body.email || existingUser.email,
-    phonenumber: req.body.phonenumber || existingUser.phonenumber,
-  };
+  try {
+    const user = await Contact.findOneAndDelete({
+      _id: req.params.id,
+      userId: req.user.userId,
+    });
 
-  users = users.map((item) => (item.id === id ? updatedUser : item));
+    if (!user) {
+      return res.status(404).json({ message: "User not found" });
+    }
 
-  return res.json({
-    message: "User updated successfully",
-    Updateduser: updatedUser,
-  });
+    const users = await getUsersForAccount(req.user.userId);
+    return res.json({
+      message: "User deleted successfully",
+      users: users.map(toUserResponse),
+    });
+  } catch {
+    return res.status(500).json({ message: "Unable to delete user." });
+  }
 });
 
 export default router;

@@ -20,10 +20,18 @@ const app=express();
 const server = http.createServer(app)
 const port = Number(process.env.PORT) || 3000;
 const host = process.env.HOST || "0.0.0.0";
-const corsOrigin = process.env.CORS_ORIGIN || "http://localhost:5173";
+const corsOrigins = (process.env.CORS_ORIGIN || "http://localhost:5173")
+    .split(",")
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+const corsOptions = {
+    origin(origin, callback) {
+        callback(null, !origin || corsOrigins.includes(origin));
+    },
+};
 
 const io = new Server(server, {
-    cors: { origin: corsOrigin }
+    cors: { origin: corsOrigins }
 })
 const workspaceHandler = createWorkspaceHandler(io)
 app.set("io", io)
@@ -41,7 +49,7 @@ app.use(
     })
 )
 //Middleware
-app.use(cors())
+app.use(cors(corsOptions))
 app.use(express.json())
 
 app.use((req,res,next)=>{
@@ -59,7 +67,7 @@ app.get("/api/health",(req,res)=>{
 
 
 app.use('/api/tasks', requireAuth, taskRouter);
-app.use("/api/users", userRouter);
+app.use("/api/users", requireAuth, userRouter);
 app.use("/api/auth", authRouter);
 app.use("/api/ai", requireAuth, aiRateLimiter ,aiRouter);
 app.use("/api/workspaces",requireAuth, workSpaceRouter)

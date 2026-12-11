@@ -1,35 +1,33 @@
 import express from "express";
+import mongoose from "mongoose";
 import { afterAll, beforeAll, describe, expect, test } from "@jest/globals";
+import jwt from "jsonwebtoken";
+import request from "supertest";
+import requireAuth from "../../middlewares/auth.js";
+import Contact from "../../models/Contact.js";
 import usersRouter from "../../routes/users.js";
 
+process.env.JWT_SECRET = process.env.JWT_SECRET || "test-secret";
+
+const userId = new mongoose.Types.ObjectId();
+const otherUserId = new mongoose.Types.ObjectId();
+const token = jwt.sign({ userId: userId.toString(), role: "member" }, process.env.JWT_SECRET);
+const otherToken = jwt.sign(
+  { userId: otherUserId.toString(), role: "member" },
+  process.env.JWT_SECRET
+);
 const app = express();
 app.use(express.json());
-app.use("/api/users", usersRouter);
+app.use("/api/users", requireAuth, usersRouter);
 
 let server;
 let usersUrl;
-let testUserCounter = 0;
-
-const createUser = async () => {
-  testUserCounter += 1;
-  const user = {
-    username: `test-user-${testUserCounter}`,
-    email: `test-user-${testUserCounter}@example.com`,
-    phonenumber: "5551234567",
-  };
-  const response = await fetch(usersUrl, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(user),
-  });
-  const users = await response.json();
-
-  expect(response.status).toBe(201);
-  return users.find((item) => item.username === user.username);
-};
 
 describe("users routes", () => {
   beforeAll(async () => {
+    await mongoose.connect("mongodb://127.0.0.1:27017/PulseWorksAI");
+    await Contact.deleteMany({ userId: { $in: [userId, otherUserId] } });
+
     server = app.listen(0);
     await new Promise((resolve, reject) => {
       server.once("listening", resolve);
@@ -39,118 +37,83 @@ describe("users routes", () => {
   });
 
   afterAll(async () => {
+    await Contact.deleteMany({ userId: { $in: [userId, otherUserId] } });
     await new Promise((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()));
     });
+    await mongoose.disconnect();
   });
 
-  test("lists users", async () => {
-    const response = await fetch(usersUrl);
+  test("requires authentication", async () => {
+    const response = await request(usersUrl).get("/");
 
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ id: 1, username: "Eliyas J" }),
-        expect.objectContaining({ id: 2, username: "Afzal" }),
-      ])
-    );
+    expect(response.status).toBe(401);
+    expect(response.body).toEqual({ message: "Login required" });
   });
 
-  test("gets a user by ID", async () => {
-    const response = await fetch(`${usersUrl}/1`);
+  test("keeps contact CRUD isolated to the signed-in account", async () => {
+    const created = await request(usersUrl)
+      .post("/")
+      .set("Authorization", `Bearer ${token}`)
+      .send({
+        username: "Test User",
+        email: "test@example.com",
+        phonenumber: "5551234567",
+      });
 
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toMatchObject({
-      id: 1,
-      username: "Eliyas J",
-      email: "eli@gmail.com",
-    });
+    expect(created.status).toBe(201);
+    expect(created.body).toHaveLength(1);
+    const contactId = created.body[0].id;
+
+    const otherAccountList = await request(usersUrl)
+      .get("/")
+      .set("Authorization", `Bearer ${otherToken}`);
+    expect(otherAccountList.body).toEqual([]);
+
+    const otherAccountRead = await request(usersUrl)
+      .get(`/${contactId}`)
+      .set("Authorization", `Bearer ${otherToken}`);
+    expect(otherAccountRead.status).toBe(404);
+
+    const otherAccountUpdate = await request(usersUrl)
+      .put(`/${contactId}`)
+      .set("Authorization", `Bearer ${otherToken}`)
+      .send({ username: "Changed" });
+    expect(otherAccountUpdate.status).toBe(404);
+
+    const otherAccountDelete = await request(usersUrl)
+      .delete(`/${contactId}`)
+      .set("Authorization", `Bearer ${otherToken}`);
+    expect(otherAccountDelete.status).toBe(404);
+
+    const ownerList = await request(usersUrl)
+      .get("/")
+      .set("Authorization", `Bearer ${token}`);
+    expect(ownerList.body).toEqual([
+      expect.objectContaining({ id: contactId, email: "test@example.com" }),
+    ]);
+
+    const ownerUpdate = await request(usersUrl)
+      .put(`/${contactId}`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ username: "Updated Test User" });
+    expect(ownerUpdate.status).toBe(200);
+    expect(ownerUpdate.body.Updateduser.username).toBe("Updated Test User");
+
+    const ownerDelete = await request(usersUrl)
+      .delete(`/${contactId}`)
+      .set("Authorization", `Bearer ${token}`);
+    expect(ownerDelete.status).toBe(200);
+    expect(ownerDelete.body.users).toEqual([]);
   });
 
-  test("returns 404 when getting a missing user", async () => {
-    const response = await fetch(`${usersUrl}/999999`);
-
-    expect(response.status).toBe(404);
-    await expect(response.json()).resolves.toEqual({ message: "User not found" });
-  });
-
-  test("creates a user", async () => {
-    const username = `test-user-${++testUserCounter}`;
-    const user = {
-      username,
-      email: `${username}@example.com`,
-      phonenumber: "5551234567",
-    };
-    const response = await fetch(usersUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(user),
-    });
-    const users = await response.json();
-
-    expect(response.status).toBe(201);
-    expect(users).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ id: expect.any(Number), ...user }),
-      ])
-    );
-  });
-
-  test("requires all fields when creating a user", async () => {
-    const response = await fetch(usersUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username: "missing-fields" }),
-    });
+  test("validates contact fields", async () => {
+    const response = await request(usersUrl)
+      .post("/")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ username: "Missing fields" });
 
     expect(response.status).toBe(400);
-    await expect(response.json()).resolves.toEqual({
-      message: "Username, email, and phone number are required",
-    });
-  });
-
-  test("updates an existing user", async () => {
-    const user = await createUser();
-    const response = await fetch(`${usersUrl}/${user.id}`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username: "updated-test-user" }),
-    });
-
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toMatchObject({
-      message: "User updated successfully",
-      Updateduser: { id: user.id, username: "updated-test-user" },
-    });
-  });
-
-  test("returns 404 when updating a missing user", async () => {
-    const response = await fetch(`${usersUrl}/999999`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username: "missing-user" }),
-    });
-
-    expect(response.status).toBe(404);
-    await expect(response.json()).resolves.toEqual({ message: "User not found" });
-  });
-
-  test("deletes an existing user", async () => {
-    const user = await createUser();
-    const response = await fetch(`${usersUrl}/${user.id}`, { method: "DELETE" });
-
-    expect(response.status).toBe(200);
-    const result = await response.json();
-    expect(result.message).toBe("User deleted successfully");
-    expect(result.users).not.toEqual(
-      expect.arrayContaining([expect.objectContaining({ id: user.id })])
-    );
-  });
-
-  test("returns 404 when deleting a missing user", async () => {
-    const response = await fetch(`${usersUrl}/999999`, { method: "DELETE" });
-
-    expect(response.status).toBe(404);
-    await expect(response.json()).resolves.toEqual({ message: "User not found" });
+    expect(response.body.message).toMatch(/valid email/i);
   });
 });
