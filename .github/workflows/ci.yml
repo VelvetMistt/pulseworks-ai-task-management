@@ -1,0 +1,16 @@
+name:This is my CI file
+on:
+  push:
+    branches:
+      - main
+jobs:
+  sample-test:
+    runs-on:ubuntu_latest
+    steps:
+      - name: I need to print something
+        run: echo "Hello World"
+
+      - name: Run test here
+        run: echo "Running tests..."
+          
+       
